@@ -30,7 +30,7 @@ export async function copyText(text: string): Promise<void> {
       await navigator.clipboard.writeText(text);
       return;
     } catch {
-      // Fall back to a selection-based copy for restricted mobile browsers.
+      // Fall back to a selection-based copy in restricted or non-HTTPS contexts.
     }
   }
 

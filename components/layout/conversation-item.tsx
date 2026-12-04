@@ -10,11 +10,18 @@ import { cn } from '@/lib/utils';
 interface ConversationItemProps {
   conversation: Conversation;
   isActive: boolean;
+  isStreaming?: boolean;
   onClick: () => void;
   onDelete: (e: React.MouseEvent) => void;
 }
 
-export function ConversationItem({ conversation, isActive, onClick, onDelete }: ConversationItemProps) {
+export function ConversationItem({
+  conversation,
+  isActive,
+  isStreaming = false,
+  onClick,
+  onDelete,
+}: ConversationItemProps) {
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(conversation.title);
   const renameConversation = useChatStore((s) => s.renameConversation);
@@ -27,9 +34,15 @@ export function ConversationItem({ conversation, isActive, onClick, onDelete }: 
     setEditing(false);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') handleRename();
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void handleRename();
+    }
     if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
       setEditTitle(conversation.title);
       setEditing(false);
     }
@@ -45,7 +58,17 @@ export function ConversationItem({ conversation, isActive, onClick, onDelete }: 
       )}
       onClick={onClick}
     >
-      <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-50" />
+      {isStreaming ? (
+        <span
+          className="flex size-3.5 shrink-0 items-center justify-center"
+          title="正在生成回复"
+          aria-label="正在生成回复"
+        >
+          <span className="size-2 rounded-full bg-primary animate-pulse" />
+        </span>
+      ) : (
+        <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-50" />
+      )}
 
       {editing ? (
         <div className="flex-1 flex items-center gap-1 min-w-0">
@@ -58,11 +81,30 @@ export function ConversationItem({ conversation, isActive, onClick, onDelete }: 
             onClick={(e) => e.stopPropagation()}
             aria-label="对话标题"
           />
-          <Button variant="ghost" size="icon" className="h-5 w-5 shrink-0" onClick={(e) => { e.stopPropagation(); handleRename(); }}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-5 w-5 shrink-0"
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleRename();
+            }}
+          >
             <Check className="w-3 h-3" />
             <span className="sr-only">保存标题</span>
           </Button>
-          <Button variant="ghost" size="icon" className="h-5 w-5 shrink-0" onClick={(e) => { e.stopPropagation(); setEditTitle(conversation.title); setEditing(false); }}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-5 w-5 shrink-0"
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditTitle(conversation.title);
+              setEditing(false);
+            }}
+          >
             <X className="w-3 h-3" />
             <span className="sr-only">取消编辑</span>
           </Button>
@@ -72,9 +114,10 @@ export function ConversationItem({ conversation, isActive, onClick, onDelete }: 
           <span className="flex-1 truncate text-sm">{conversation.title}</span>
           <div className="flex items-center gap-0 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
             <Button
+              type="button"
               variant="ghost"
               size="icon"
-              className="h-6 w-6 opacity-50 hover:opacity-100"
+              className="h-6 w-6 opacity-60 hover:opacity-100"
               onClick={(e) => {
                 e.stopPropagation();
                 setEditTitle(conversation.title);
@@ -85,9 +128,10 @@ export function ConversationItem({ conversation, isActive, onClick, onDelete }: 
               <span className="sr-only">重命名对话</span>
             </Button>
             <Button
+              type="button"
               variant="ghost"
               size="icon"
-              className="h-6 w-6 opacity-50 hover:opacity-100 hover:text-destructive"
+              className="h-6 w-6 opacity-60 hover:opacity-100 hover:text-destructive"
               onClick={onDelete}
             >
               <Trash2 className="w-3 h-3" />

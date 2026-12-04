@@ -1,6 +1,8 @@
 import type { FilePart, ModelMessage, TextPart } from 'ai';
-import { MAX_OUTPUT_TOKENS } from './constants';
+import { MAX_OUTPUT_TOKENS, resolveProviderProtocol } from './constants';
+import type { ProviderProtocol } from './types';
 import {
+  BASE64_PATTERN,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_COUNT,
   MAX_ATTACHMENTS_TOTAL_BYTES,
@@ -8,13 +10,12 @@ import {
   normalizeAttachmentMediaType,
 } from './attachments';
 
-const MAX_MESSAGES = 200;
+export const MAX_MESSAGES = 200;
 const MAX_MESSAGE_LENGTH = 100_000;
-const MAX_TOTAL_CONTENT_LENGTH = 1_000_000;
+const MAX_TOTAL_CONTENT_LENGTH = 2_000_000;
 const MAX_API_KEY_LENGTH = 16_384;
 const MAX_MODEL_ID_LENGTH = 256;
 const MAX_ATTACHMENT_NAME_LENGTH = 512;
-const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 type ValidatedAttachment = {
   name: string;
@@ -25,6 +26,7 @@ type ValidatedAttachment = {
 
 type ProviderRequestConfig = {
   id: string;
+  protocol: ProviderProtocol;
   apiKey: string;
   baseURL: string;
 };
@@ -38,11 +40,113 @@ export type ValidatedChatRequest = {
   maxOutputTokens: number;
 };
 
+export type ParseChatRequestOptions = {
+  allowPrivateBaseURLs?: boolean;
+};
+
 export class ChatRequestError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ChatRequestError';
   }
+}
+
+export function shouldAllowPrivateBaseURLs(): boolean {
+  if (process.env.ALLOW_PRIVATE_BASE_URLS === 'true') return true;
+  if (process.env.ALLOW_PRIVATE_BASE_URLS === 'false') return false;
+  return process.env.NODE_ENV !== 'production';
+}
+
+function parseIPv4Octets(ip: string): [number, number, number, number] | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const nums = parts.map((part) => (/^\d+$/.test(part) ? Number(part) : Number.NaN));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return nums as [number, number, number, number];
+}
+
+function extractMappedIPv4(ipv6: string): [number, number, number, number] | null {
+  const normalized = ipv6.toLowerCase();
+  if (!normalized.startsWith('::ffff:')) return null;
+  const suffix = normalized.slice('::ffff:'.length);
+  const dotted = parseIPv4Octets(suffix);
+  if (dotted) return dotted;
+
+  const hexParts = suffix.split(':');
+  if (hexParts.length === 2 && hexParts.every((p) => /^[0-9a-f]{1,4}$/.test(p))) {
+    const hi = parseInt(hexParts[0], 16);
+    const lo = parseInt(hexParts[1], 16);
+    return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+  }
+  return null;
+}
+
+function isMetadataIPv4([a, b, c, d]: [number, number, number, number]): boolean {
+  // Link-local / AWS / GCP / Azure metadata (169.254.0.0/16) and Alibaba Cloud metadata (100.100.100.200)
+  return (a === 169 && b === 254) || (a === 100 && b === 100 && c === 100 && d === 200);
+}
+
+function isPrivateOrReservedIPv4([a, b]: [number, number, number, number]): boolean {
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+  if (a === 169 && b === 254) return true; // Link-local
+  if (a === 172 && b >= 16 && b <= 31) return true; // Private 172.16.0.0/12
+  if (a === 192 && b === 168) return true; // Private 192.168.0.0/16
+  if (a >= 224) return true; // Multicast & reserved
+  return false;
+}
+
+export function isBlockedIPAddress(rawIp: string, allowPrivate: boolean): boolean {
+  const ip = rawIp.trim().replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
+
+  const ipv4 = parseIPv4Octets(ip) || extractMappedIPv4(ip);
+  if (ipv4) {
+    if (isMetadataIPv4(ipv4)) return true;
+    return !allowPrivate && isPrivateOrReservedIPv4(ipv4);
+  }
+
+  if (ip.includes(':')) {
+    const firstHextet = parseInt(ip.split(':')[0] || '0', 16);
+    const isLinkLocal = !Number.isNaN(firstHextet) && (firstHextet & 0xffc0) === 0xfe80;
+    if (isLinkLocal) return true;
+    if (allowPrivate) return false;
+
+    if (ip === '::' || ip === '::1' || ip === '0:0:0:0:0:0:0:0' || ip === '0:0:0:0:0:0:0:1') {
+      return true;
+    }
+    const isUniqueLocal = !Number.isNaN(firstHextet) && (firstHextet & 0xfe00) === 0xfc00;
+    const isMulticast = !Number.isNaN(firstHextet) && (firstHextet & 0xff00) === 0xff00;
+    return isUniqueLocal || isMulticast;
+  }
+
+  return false;
+}
+
+export function isBlockedHostname(hostname: string, allowPrivate: boolean): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host) return true;
+
+  // Always block well-known cloud metadata hostnames
+  if (host === 'metadata.google.internal' || host === 'metadata.goog' || host === 'metadata') {
+    return true;
+  }
+
+  if (isBlockedIPAddress(host, allowPrivate)) {
+    return true;
+  }
+
+  if (!allowPrivate) {
+    if (
+      host === 'localhost'
+      || host.endsWith('.localhost')
+      || host.endsWith('.local')
+      || host.endsWith('.internal')
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 function asRecord(value: unknown, label: string): Record<string, unknown> {
@@ -62,7 +166,7 @@ function requiredString(value: unknown, label: string, maxLength: number): strin
   return value.trim();
 }
 
-function validateBaseURL(value: unknown): string {
+export function validateBaseURL(value: unknown, allowPrivate = shouldAllowPrivateBaseURLs()): string {
   const baseURL = requiredString(value, 'Base URL', 2_048);
   let url: URL;
   try {
@@ -73,6 +177,9 @@ function validateBaseURL(value: unknown): string {
 
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
     throw new ChatRequestError('Base URL 必须是有效的 HTTP(S) 地址');
+  }
+  if (isBlockedHostname(url.hostname, allowPrivate)) {
+    throw new ChatRequestError('Base URL 不允许指向内网、本地或元数据地址');
   }
   return url.toString().replace(/\/$/, '');
 }
@@ -209,12 +316,27 @@ function optionalNumber(
   return value;
 }
 
-export function parseChatRequest(value: unknown): ValidatedChatRequest {
+function optionalProtocol(value: unknown, providerId: string): ProviderProtocol {
+  if (value === undefined || value === null || value === '') {
+    return resolveProviderProtocol({ id: providerId });
+  }
+  if (value === 'openai' || value === 'anthropic') {
+    return value;
+  }
+  throw new ChatRequestError('提供商协议类型无效');
+}
+
+export function parseChatRequest(
+  value: unknown,
+  options: ParseChatRequestOptions = {}
+): ValidatedChatRequest {
+  const allowPrivate = options.allowPrivateBaseURLs ?? shouldAllowPrivateBaseURLs();
   const body = asRecord(value, '请求');
   const provider = asRecord(body.providerConfig, '模型提供商');
   const apiKey = requiredString(provider.apiKey, 'API Key', MAX_API_KEY_LENGTH);
   const id = requiredString(provider.id, '模型提供商', 100);
-  const baseURL = validateBaseURL(provider.baseURL);
+  const protocol = optionalProtocol(provider.protocol, id);
+  const baseURL = validateBaseURL(provider.baseURL, allowPrivate);
 
   let fallbackModelId: unknown;
   if (Array.isArray(provider.models) && provider.models.length > 0) {
@@ -223,11 +345,14 @@ export function parseChatRequest(value: unknown): ValidatedChatRequest {
   const modelId = requiredString(body.modelId ?? fallbackModelId, '模型', MAX_MODEL_ID_LENGTH);
   const messageData = validateMessages(body.messages);
 
+  const rawTemperature = optionalNumber(body.temperature, 0.7, 0, 2, 'Temperature');
+  const temperature = protocol === 'anthropic' ? Math.min(1, rawTemperature) : rawTemperature;
+
   return {
-    providerConfig: { id, apiKey, baseURL },
+    providerConfig: { id, protocol, apiKey, baseURL },
     modelId,
     ...messageData,
-    temperature: optionalNumber(body.temperature, 0.7, 0, 2, 'Temperature'),
+    temperature,
     maxOutputTokens: Math.floor(
       optionalNumber(body.maxTokens, 4_096, 1, MAX_OUTPUT_TOKENS, '最大输出 Token')
     ),
