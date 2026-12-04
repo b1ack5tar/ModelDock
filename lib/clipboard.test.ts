@@ -40,12 +40,12 @@ describe('copyText', () => {
       execCommand,
     });
 
-    await copyText('mobile copy');
+    await copyText('fallback copy');
 
-    expect(textarea.value).toBe('mobile copy');
+    expect(textarea.value).toBe('fallback copy');
     expect(appendChild).toHaveBeenCalledWith(textarea);
     expect(textarea.select).toHaveBeenCalled();
-    expect(textarea.setSelectionRange).toHaveBeenCalledWith(0, 11);
+    expect(textarea.setSelectionRange).toHaveBeenCalledWith(0, 13);
     expect(execCommand).toHaveBeenCalledWith('copy');
     expect(textarea.remove).toHaveBeenCalled();
   });

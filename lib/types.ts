@@ -12,11 +12,16 @@ export interface Conversation {
   updatedAt: number;
 }
 
+export type ProviderProtocol = 'openai' | 'anthropic';
+
 export interface Message {
   id: string;
   conversationId: string;
   role: 'user' | 'assistant';
   content: string;
+  reasoning?: string;
+  status?: 'error' | 'stopped';
+  finishReason?: string;
   attachments?: MessageAttachment[];
   createdAt: number;
 }
@@ -32,6 +37,7 @@ export interface MessageAttachment {
 export interface ProviderConfig {
   id: string;
   name: string;
+  protocol?: ProviderProtocol;
   baseURL: string;
   apiKey: string;
   models: ModelConfig[];

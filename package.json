@@ -1,12 +1,12 @@
 {
   "name": "modeldock",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local-first multi-provider AI chat workspace",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start",
+    "start": "node scripts/start-standalone.mjs",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

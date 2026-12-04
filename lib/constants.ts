@@ -32,38 +32,64 @@ export function compareProviders(a: ProviderConfig, b: ProviderConfig): number {
     || a.name.localeCompare(b.name);
 }
 
+export function resolveProviderProtocol(
+  provider: Pick<ProviderConfig, 'id' | 'protocol'>
+): 'openai' | 'anthropic' {
+  if (provider.protocol === 'anthropic' || provider.protocol === 'openai') {
+    return provider.protocol;
+  }
+  return provider.id === 'anthropic' ? 'anthropic' : 'openai';
+}
+
+// Legacy model IDs mapped to their current official replacements for seamless DB migration.
+export const LEGACY_MODEL_ID_MAP: Record<string, string> = {
+  'deepseek-v4-flash': 'deepseek-flash',
+  'deepseek-v4-flash-vision-exp': 'deepseek-flash',
+  'gpt-5.6-sol': 'gpt-6.2-sol',
+  'gpt-5.6-terra': 'gpt-6.1-terra',
+  'gpt-5.6-luna': 'gpt-6-luna',
+  'claude-fable-5': 'claude-fable-5-2',
+  'claude-opus-4-8': 'claude-opus-5-5',
+  'claude-sonnet-5': 'claude-sonnet-5-5',
+  'claude-haiku-4-5-20251001': 'claude-haiku-5-5',
+};
+
 export const DEFAULT_PROVIDERS: ProviderConfig[] = [
   {
     id: 'deepseek',
     name: 'DeepSeek',
+    protocol: 'openai',
     baseURL: 'https://api.deepseek.com',
     apiKey: '',
     models: [
-      { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', maxTokens: 65536 },
-      { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', maxTokens: 65536 },
+      { id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', maxTokens: 393216 },
+      { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', maxTokens: 393216 },
     ],
   },
   {
     id: 'openai',
     name: 'OpenAI',
+    protocol: 'openai',
     baseURL: 'https://api.openai.com/v1',
     apiKey: '',
     models: [
-      { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', maxTokens: 128000 },
-      { id: 'gpt-5.6-terra', name: 'GPT-5.6 Terra', maxTokens: 128000 },
-      { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna', maxTokens: 128000 },
+      { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', maxTokens: 128000 },
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', maxTokens: 128000 },
+      { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', maxTokens: 128000 },
+      { id: 'gpt-6-luna', name: 'GPT-6 Luna', maxTokens: 128000 },
     ],
   },
   {
     id: 'anthropic',
     name: 'Anthropic',
+    protocol: 'anthropic',
     baseURL: 'https://api.anthropic.com/v1',
     apiKey: '',
     models: [
-      { id: 'claude-fable-5', name: 'Claude Fable 5', maxTokens: 128000 },
-      { id: 'claude-opus-4-8', name: 'Claude Opus 4.8', maxTokens: 128000 },
-      { id: 'claude-sonnet-5', name: 'Claude Sonnet 5', maxTokens: 128000 },
-      { id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5', maxTokens: 64000 },
+      { id: 'claude-fable-5-2', name: 'Claude Fable 5.2', maxTokens: 128000 },
+      { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', maxTokens: 128000 },
+      { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', maxTokens: 128000 },
+      { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', maxTokens: 128000 },
     ],
   },
 ];
@@ -72,10 +98,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   id: 'default',
   theme: 'system',
   defaultProvider: 'deepseek',
-  defaultModel: 'deepseek-v4-pro',
+  defaultModel: 'deepseek-flash',
   defaultSystemPrompt: 'You are a helpful AI assistant.',
   defaultTemperature: 0.7,
-  maxTokens: 4096,
+  maxTokens: 16384,
 };
 
 export const SYSTEM_PROMPT_PRESETS = [

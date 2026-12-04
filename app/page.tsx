@@ -7,10 +7,10 @@ import { Sidebar } from '@/components/layout/sidebar';
 import { ChatArea } from '@/components/chat/chat-area';
 import { SettingsDialog } from '@/components/settings/settings-dialog';
 import { useKeyboardShortcuts } from '@/hooks/use-keyboard';
-import { Menu, PanelLeftOpen } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { PanelLeftOpen } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { STORAGE_KEYS } from '@/lib/constants';
+import { safeGetStorageItem, safeSetStorageItem } from '@/lib/storage';
 
 export default function Home() {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -19,7 +19,7 @@ export default function Home() {
 
   const toggleSidebar = useCallback((open: boolean) => {
     setSidebarOpen(open);
-    localStorage.setItem(STORAGE_KEYS.sidebar, open ? 'open' : 'closed');
+    safeSetStorageItem(STORAGE_KEYS.sidebar, open ? 'open' : 'closed');
   }, []);
 
   const hydrateChat = useChatStore((s) => s.hydrate);
@@ -28,18 +28,19 @@ export default function Home() {
   const isSettingsHydrated = useSettingsStore((s) => s.isHydrated);
   const settings = useSettingsStore((s) => s.settings);
   const { setTheme } = useTheme();
-  const isStreaming = useChatStore((s) => s.streaming.isStreaming);
+  const isActiveStreaming = useChatStore((s) =>
+    Boolean(s.activeConversationId && s.streamingByConversation[s.activeConversationId]?.isStreaming)
+  );
   const stopStreaming = useChatStore((s) => s.stopStreaming);
 
   useEffect(() => {
-    Promise.all([hydrateChat(), hydrateSettings()]);
+    void Promise.all([hydrateChat(), hydrateSettings()]);
   }, [hydrateChat, hydrateSettings]);
 
   useEffect(() => {
-    const sidebarPreference = localStorage.getItem(STORAGE_KEYS.sidebar);
-    const isMobile = window.matchMedia('(max-width: 1023px)').matches;
+    const sidebarPreference = safeGetStorageItem(STORAGE_KEYS.sidebar);
     const animationFrame = requestAnimationFrame(() => {
-      setSidebarOpen(isMobile ? false : sidebarPreference !== 'closed');
+      setSidebarOpen(sidebarPreference !== 'closed');
       setIsSidebarReady(true);
     });
     return () => cancelAnimationFrame(animationFrame);
@@ -51,49 +52,11 @@ export default function Home() {
     }
   }, [isSettingsHydrated, settings.theme, setTheme]);
 
-  useEffect(() => {
-    const viewport = window.visualViewport;
-    if (!viewport) return;
-    let layoutHeight = Math.max(window.innerHeight, viewport.height);
-
-    const syncVisualViewport = () => {
-      const minimumUsableHeight = Math.max(180, layoutHeight * 0.35);
-      if (!Number.isFinite(viewport.height) || viewport.height < minimumUsableHeight) return;
-      const viewportReduction = Math.max(0, layoutHeight - viewport.height);
-      const keyboardInset = viewportReduction > 80 ? viewportReduction : 0;
-
-      document.documentElement.style.setProperty('--app-layout-height', `${layoutHeight}px`);
-      document.documentElement.style.setProperty('--keyboard-inset', `${keyboardInset}px`);
-    };
-
-    const resetLayoutHeight = () => {
-      window.setTimeout(() => {
-        layoutHeight = Math.max(window.innerHeight, viewport.height);
-        syncVisualViewport();
-      }, 150);
-    };
-
-    syncVisualViewport();
-    viewport.addEventListener('resize', syncVisualViewport);
-    window.addEventListener('focusin', syncVisualViewport);
-    window.addEventListener('focusout', syncVisualViewport);
-    window.addEventListener('orientationchange', resetLayoutHeight);
-    return () => {
-      viewport.removeEventListener('resize', syncVisualViewport);
-      window.removeEventListener('focusin', syncVisualViewport);
-      window.removeEventListener('focusout', syncVisualViewport);
-      window.removeEventListener('orientationchange', resetLayoutHeight);
-      document.documentElement.style.removeProperty('--app-layout-height');
-      document.documentElement.style.removeProperty('--keyboard-inset');
-    };
-  }, []);
-
   useKeyboardShortcuts({
     onNewChat: () => useChatStore.getState().setActiveConversation(null),
-    onStop: stopStreaming,
-    onCloseSidebar: () => toggleSidebar(false),
-    isStreaming,
-    sidebarOpen,
+    onStop: () => stopStreaming(),
+    isStreaming: isActiveStreaming,
+    disabled: settingsOpen,
   });
 
   if (!isChatHydrated || !isSettingsHydrated || !isSidebarReady) {
@@ -101,50 +64,36 @@ export default function Home() {
   }
 
   return (
-    <div
-      className="relative flex overflow-hidden bg-background"
-      style={{
-        height: 'var(--app-layout-height, 100dvh)',
-      }}
-    >
+    <div className="relative flex h-screen overflow-hidden bg-background">
       <div
         className={cn(
-          'fixed inset-0 z-40 bg-black/50 lg:hidden transition-opacity',
-          sidebarOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          'relative h-full shrink-0 overflow-hidden transition-[width] duration-200',
+          sidebarOpen ? 'w-72' : 'w-0'
         )}
-        onClick={() => toggleSidebar(false)}
-      />
-
-      <div
-        className={cn(
-          'fixed lg:relative z-50 h-full w-72 transition-[transform,width] duration-300',
-          sidebarOpen ? 'translate-x-0 lg:w-72' : '-translate-x-full lg:w-0 lg:overflow-hidden'
-        )}
+        aria-hidden={!sidebarOpen}
+        inert={!sidebarOpen || undefined}
       >
-        <Sidebar
-          onOpenSettings={() => setSettingsOpen(true)}
-          onToggleSidebar={() => toggleSidebar(false)}
-        />
+        <div className="h-full w-72">
+          <Sidebar
+            onOpenSettings={() => setSettingsOpen(true)}
+            onToggleSidebar={() => toggleSidebar(false)}
+          />
+        </div>
       </div>
 
-      <div className="flex-1 flex flex-col min-w-0">
-        <div className="lg:hidden flex items-center gap-2 px-3 py-2.5 border-b border-border/15">
-          <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg" onClick={() => toggleSidebar(!sidebarOpen)}>
-            <Menu className="w-4 h-4" />
-            <span className="sr-only">切换侧边栏</span>
-          </Button>
-          <span className="text-xs font-medium text-muted-foreground">对话</span>
-        </div>
-        <ChatArea />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <ChatArea sidebarOpen={sidebarOpen} />
       </div>
 
       <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
 
       {!sidebarOpen && (
         <button
-          className="hidden lg:flex fixed top-4 left-4 z-30 w-9 h-9 items-center justify-center rounded-xl bg-background border border-border/15 shadow-sm text-muted-foreground hover:text-foreground hover:border-border/60 transition-colors"
+          type="button"
+          className="fixed top-2 left-3 z-30 flex h-8 w-8 items-center justify-center rounded-lg border border-border/30 bg-background/90 text-muted-foreground shadow-sm backdrop-blur-sm transition-colors hover:border-border/70 hover:text-foreground"
           onClick={() => toggleSidebar(true)}
           aria-label="打开侧边栏"
+          title="打开侧边栏"
         >
           <PanelLeftOpen className="w-4 h-4" />
         </button>

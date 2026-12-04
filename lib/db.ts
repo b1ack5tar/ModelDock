@@ -14,8 +14,10 @@ import {
   DATABASE_NAME,
   DEFAULT_SETTINGS,
   DEFAULT_PROVIDERS,
+  LEGACY_MODEL_ID_MAP,
   MAX_OUTPUT_TOKENS,
 } from './constants';
+import { BASE64_PATTERN, isSupportedAttachmentMediaType } from './attachments';
 
 const DB_SCHEMA = {
   conversations: 'id, updatedAt',
@@ -31,6 +33,8 @@ export class ChatDatabase extends Dexie {
   messages!: Table<Message, string>;
   settings!: Table<AppSettings, string>;
   providers!: Table<ProviderConfig, string>;
+
+  private initPromise: Promise<void> | null = null;
 
   constructor() {
     super(DATABASE_NAME);
@@ -53,20 +57,55 @@ export class ChatDatabase extends Dexie {
         });
       }
     });
+    this.version(3).stores(DB_SCHEMA).upgrade(async (transaction) => {
+      const providersTable = transaction.table<ProviderConfig, string>('providers');
+      const settingsTable = transaction.table<AppSettings, string>('settings');
+
+      for (const builtIn of DEFAULT_PROVIDERS) {
+        const existing = await providersTable.get(builtIn.id);
+        if (!existing) continue;
+
+        const builtInIds = new Set(builtIn.models.map((m) => m.id));
+        const userCustomModels = existing.models.filter(
+          (m) => !builtInIds.has(m.id) && !(m.id in LEGACY_MODEL_ID_MAP)
+        );
+
+        await providersTable.put({
+          ...existing,
+          protocol: existing.protocol ?? builtIn.protocol,
+          models: [...builtIn.models, ...userCustomModels],
+        });
+      }
+
+      const settings = await settingsTable.get('default');
+      if (settings) {
+        const mappedDefault = LEGACY_MODEL_ID_MAP[settings.defaultModel];
+        if (mappedDefault) {
+          await settingsTable.put({ ...settings, defaultModel: mappedDefault });
+        }
+      }
+    });
   }
 
   async initializeDefaults(): Promise<void> {
-    const settingsCount = await this.settings.count();
-    if (settingsCount === 0) {
-      await this.settings.put({ ...DEFAULT_SETTINGS });
-    }
+    if (!this.initPromise) {
+      this.initPromise = this.transaction('rw', [this.settings, this.providers], async () => {
+        const settingsCount = await this.settings.count();
+        if (settingsCount === 0) {
+          await this.settings.put({ ...DEFAULT_SETTINGS });
+        }
 
-    const providers = await this.providers.toArray();
-    const existingProviderIds = new Set(providers.map(({ id }) => id));
-    const missingProviders = DEFAULT_PROVIDERS.filter(({ id }) => !existingProviderIds.has(id));
-    if (missingProviders.length > 0) {
-      await this.providers.bulkPut(missingProviders);
+        const providers = await this.providers.toArray();
+        const existingProviderIds = new Set(providers.map(({ id }) => id));
+        const missingProviders = DEFAULT_PROVIDERS.filter(({ id }) => !existingProviderIds.has(id));
+        if (missingProviders.length > 0) {
+          await this.providers.bulkPut(missingProviders);
+        }
+      }).finally(() => {
+        this.initPromise = null;
+      });
     }
+    return this.initPromise;
   }
 }
 
@@ -102,13 +141,34 @@ export async function deleteConversation(id: string): Promise<void> {
 
 export async function getMessages(conversationId: string): Promise<Message[]> {
   return getDB().messages
-    .where('conversationId')
-    .equals(conversationId)
-    .sortBy('createdAt');
+    .where('[conversationId+createdAt]')
+    .between([conversationId, Dexie.minKey], [conversationId, Dexie.maxKey])
+    .toArray();
+}
+
+export async function searchConversationIdsByMessageContent(query: string): Promise<Set<string>> {
+  const normalized = query.trim().toLowerCase();
+  const matched = new Set<string>();
+  if (!normalized) return matched;
+
+  await getDB().messages.each((msg) => {
+    if (
+      msg.content.toLowerCase().includes(normalized)
+      || (msg.reasoning && msg.reasoning.toLowerCase().includes(normalized))
+    ) {
+      matched.add(msg.conversationId);
+    }
+  });
+
+  return matched;
 }
 
 export async function saveMessage(msg: Message): Promise<void> {
   await getDB().messages.put(msg);
+}
+
+export async function deleteMessageById(id: string): Promise<void> {
+  await getDB().messages.delete(id);
 }
 
 export async function getSettings(): Promise<AppSettings | undefined> {
@@ -191,7 +251,7 @@ export async function clearAllData(): Promise<void> {
   );
 }
 
-type BackupData = {
+export type BackupData = {
   conversations: Conversation[];
   messages: Message[];
   settings: AppSettings[];
@@ -206,13 +266,27 @@ function isString(value: unknown): value is string {
   return typeof value === 'string';
 }
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
 function isTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
+function isValidOptionalBaseURL(value: string): boolean {
+  if (!value.trim()) return true;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function isConversation(value: unknown): value is Conversation {
   return isRecord(value)
-    && isString(value.id)
+    && isNonEmptyString(value.id)
     && isString(value.title)
     && isString(value.modelId)
     && isString(value.providerId)
@@ -223,10 +297,13 @@ function isConversation(value: unknown): value is Conversation {
 
 function isMessage(value: unknown): value is Message {
   return isRecord(value)
-    && isString(value.id)
-    && isString(value.conversationId)
+    && isNonEmptyString(value.id)
+    && isNonEmptyString(value.conversationId)
     && (value.role === 'user' || value.role === 'assistant')
     && isString(value.content)
+    && (value.reasoning === undefined || isString(value.reasoning))
+    && (value.status === undefined || value.status === 'error' || value.status === 'stopped')
+    && (value.finishReason === undefined || isString(value.finishReason))
     && (value.attachments === undefined
       || (Array.isArray(value.attachments) && value.attachments.every(isMessageAttachment)))
     && isTimestamp(value.createdAt);
@@ -234,24 +311,28 @@ function isMessage(value: unknown): value is Message {
 
 function isMessageAttachment(value: unknown): value is MessageAttachment {
   return isRecord(value)
-    && isString(value.id)
-    && isString(value.name)
+    && isNonEmptyString(value.id)
+    && isNonEmptyString(value.name)
     && isString(value.mediaType)
+    && isSupportedAttachmentMediaType(value.mediaType)
     && typeof value.size === 'number'
     && Number.isSafeInteger(value.size)
     && value.size >= 0
-    && isString(value.data);
+    && isString(value.data)
+    && BASE64_PATTERN.test(value.data);
 }
 
 function isSettings(value: unknown): value is AppSettings {
   return isRecord(value)
-    && isString(value.id)
+    && value.id === 'default'
     && ['light', 'dark', 'system'].includes(String(value.theme))
     && isString(value.defaultProvider)
     && isString(value.defaultModel)
     && isString(value.defaultSystemPrompt)
     && typeof value.defaultTemperature === 'number'
     && Number.isFinite(value.defaultTemperature)
+    && value.defaultTemperature >= 0
+    && value.defaultTemperature <= 2
     && typeof value.maxTokens === 'number'
     && Number.isFinite(value.maxTokens)
     && value.maxTokens >= 1
@@ -260,16 +341,18 @@ function isSettings(value: unknown): value is AppSettings {
 
 function isProvider(value: unknown): value is ProviderConfig {
   if (!isRecord(value)
-    || !isString(value.id)
-    || !isString(value.name)
+    || !isNonEmptyString(value.id)
+    || !isNonEmptyString(value.name)
+    || !(value.protocol === undefined || value.protocol === 'openai' || value.protocol === 'anthropic')
     || !isString(value.baseURL)
+    || !isValidOptionalBaseURL(value.baseURL)
     || !isString(value.apiKey)
     || !Array.isArray(value.models)) {
     return false;
   }
 
   return value.models.every((model) => isRecord(model)
-    && isString(model.id)
+    && isNonEmptyString(model.id)
     && isString(model.name)
     && typeof model.maxTokens === 'number'
     && Number.isFinite(model.maxTokens)
@@ -289,7 +372,7 @@ function validatedArray<T>(
   return value;
 }
 
-function parseBackup(json: string): BackupData {
+export function parseBackup(json: string): BackupData {
   const value: unknown = JSON.parse(json);
   if (!isRecord(value) || value.version !== BACKUP_VERSION) {
     throw new Error('不支持的备份文件版本');

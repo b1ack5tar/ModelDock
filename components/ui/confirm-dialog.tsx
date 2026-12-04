@@ -53,7 +53,7 @@ export function ConfirmDialog({
         if (!pending) onOpenChange(nextOpen);
       }}
     >
-      <DialogContent showCloseButton={false} className="max-w-[calc(100vw-2rem)] sm:max-w-sm">
+      <DialogContent showCloseButton={false} className="max-w-sm">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>

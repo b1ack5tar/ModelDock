@@ -1,0 +1,15 @@
+services:
+  modeldock:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: modeldock
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      # Set to "true" if you need to reach private/LAN model endpoints in production:
+      # ALLOW_PRIVATE_BASE_URLS: "true"
+      # Optional comma-separated list of extra allowed origins behind a reverse proxy:
+      # ALLOWED_ORIGINS: "https://chat.example.com"

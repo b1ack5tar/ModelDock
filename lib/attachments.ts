@@ -2,6 +2,7 @@ export const MAX_ATTACHMENT_COUNT = 4;
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 export const MAX_TEXT_ATTACHMENT_BYTES = 1024 * 1024;
 export const MAX_ATTACHMENTS_TOTAL_BYTES = 8 * 1024 * 1024;
+export const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 export const ATTACHMENT_ACCEPT = [
   'image/png',
@@ -47,7 +48,9 @@ const TEXT_EXTENSIONS = new Set([
 ]);
 
 function extensionOf(name: string): string {
-  return name.split('.').pop()?.toLowerCase() || '';
+  const lastDot = name.lastIndexOf('.');
+  if (lastDot <= 0 || lastDot === name.length - 1) return '';
+  return name.slice(lastDot + 1).toLowerCase();
 }
 
 export function normalizeAttachmentMediaType(name: string, mediaType: string): string | null {
@@ -65,6 +68,10 @@ export function normalizeAttachmentMediaType(name: string, mediaType: string): s
   if (extension === 'webp') return 'image/webp';
   if (extension === 'gif') return 'image/gif';
   return null;
+}
+
+export function isSupportedAttachmentMediaType(mediaType: string): boolean {
+  return IMAGE_TYPES.has(mediaType) || mediaType === 'application/pdf' || mediaType === 'text/plain';
 }
 
 export function isImageAttachment(mediaType: string): boolean {

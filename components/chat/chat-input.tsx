@@ -37,20 +37,16 @@ function readFileAsBase64(file: File): Promise<string> {
 
 export function ChatInput() {
   const [input, setInput] = useState('');
-  const [isDocked, setIsDocked] = useState(false);
-  const [dockedHeight, setDockedHeight] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
   const [attachments, setAttachments] = useState<MessageAttachment[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const keyboardBaselineRef = useRef(0);
-  const undockCleanupRef = useRef<(() => void) | null>(null);
 
   const sendMessage = useChatStore((s) => s.sendMessage);
   const stopStreaming = useChatStore((s) => s.stopStreaming);
-  const streaming = useChatStore((s) => s.streaming);
-
-  const isStreaming = streaming.isStreaming;
+  const isStreaming = useChatStore((s) =>
+    Boolean(s.activeConversationId && s.streamingByConversation[s.activeConversationId]?.isStreaming)
+  );
 
   const adjustHeight = useCallback(() => {
     const el = textareaRef.current;
@@ -64,22 +60,8 @@ export function ChatInput() {
     adjustHeight();
   }, [input, adjustHeight]);
 
-  useEffect(() => () => undockCleanupRef.current?.(), []);
-
-  const handleSend = async () => {
-    const trimmed = input.trim();
-    if ((!trimmed && attachments.length === 0) || isStreaming) return;
-    const pendingAttachments = attachments;
-    setInput('');
-    setAttachments([]);
-    await sendMessage(trimmed, pendingAttachments);
-    setTimeout(() => textareaRef.current?.focus(), 50);
-  };
-
-  const handleFilesSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files || []);
-    event.target.value = '';
-    if (files.length === 0) return;
+  const addFiles = useCallback(async (files: File[]) => {
+    if (files.length === 0 || isStreaming) return;
 
     const availableSlots = MAX_ATTACHMENT_COUNT - attachments.length;
     if (availableSlots <= 0) {
@@ -91,17 +73,18 @@ export function ChatInput() {
     let totalSize = next.reduce((sum, attachment) => sum + attachment.size, 0);
 
     for (const file of files.slice(0, availableSlots)) {
-      const mediaType = normalizeAttachmentMediaType(file.name, file.type);
+      const fileName = file.name || `pasted-${Date.now()}.${(file.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`;
+      const mediaType = normalizeAttachmentMediaType(fileName, file.type);
       if (!mediaType) {
-        toast.error(`${file.name}：暂不支持该文件类型`);
+        toast.error(`${fileName}：暂不支持该文件类型`);
         continue;
       }
       if (file.size > MAX_ATTACHMENT_BYTES) {
-        toast.error(`${file.name}：文件不能超过 ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)}`);
+        toast.error(`${fileName}：文件不能超过 ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)}`);
         continue;
       }
       if (mediaType === 'text/plain' && file.size > MAX_TEXT_ATTACHMENT_BYTES) {
-        toast.error(`${file.name}：文本文件不能超过 ${formatAttachmentSize(MAX_TEXT_ATTACHMENT_BYTES)}`);
+        toast.error(`${fileName}：文本文件不能超过 ${formatAttachmentSize(MAX_TEXT_ATTACHMENT_BYTES)}`);
         continue;
       }
       if (totalSize + file.size > MAX_ATTACHMENTS_TOTAL_BYTES) {
@@ -112,14 +95,14 @@ export function ChatInput() {
       try {
         next.push({
           id: uuidv4(),
-          name: file.name,
+          name: fileName,
           mediaType,
           size: file.size,
           data: await readFileAsBase64(file),
         });
         totalSize += file.size;
       } catch {
-        toast.error(`${file.name}：读取失败`);
+        toast.error(`${fileName}：读取失败`);
       }
     }
 
@@ -127,174 +110,182 @@ export function ChatInput() {
       toast.error(`每次最多添加 ${MAX_ATTACHMENT_COUNT} 个文件`);
     }
     setAttachments(next);
+  }, [attachments, isStreaming]);
+
+  const handleSend = async () => {
+    const trimmed = input.trim();
+    if ((!trimmed && attachments.length === 0) || isStreaming) return;
+    const pendingAttachments = attachments;
+    const previousInput = input;
+
+    setInput('');
+    setAttachments([]);
+
+    const result = await sendMessage(trimmed, pendingAttachments);
+    if (!result.started && result.error) {
+      setInput((current) => current || previousInput);
+      setAttachments((current) => (current.length > 0 ? current : pendingAttachments));
+      toast.error(result.error);
+    }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
+  const handleFilesSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files || []);
+    event.target.value = '';
+    await addFiles(files);
+  };
+
+  const handlePaste = async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(event.clipboardData?.items || []);
+    const pastedFiles = items
+      .filter((item) => item.kind === 'file')
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => Boolean(file));
+
+    if (pastedFiles.length === 0) return;
+    event.preventDefault();
+    await addFiles(pastedFiles);
+  };
+
+  const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    if (isStreaming) return;
+    if (event.dataTransfer?.types?.includes('Files')) {
+      event.preventDefault();
+      setIsDragging(true);
+    }
+  };
+
+  const handleDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setIsDragging(false);
+    }
+  };
+
+  const handleDrop = async (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragging(false);
+    if (isStreaming) return;
+    const files = Array.from(event.dataTransfer?.files || []);
+    await addFiles(files);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSend();
+      void handleSend();
     }
-  };
-
-  const handleFocus = () => {
-    if (window.matchMedia('(max-width: 1023px)').matches) {
-      undockCleanupRef.current?.();
-      const viewport = window.visualViewport;
-      keyboardBaselineRef.current = Math.max(window.innerHeight, viewport?.height || 0);
-      setDockedHeight(containerRef.current?.getBoundingClientRect().height || 0);
-      setIsDocked(true);
-    }
-  };
-
-  const handleBlur = () => {
-    window.requestAnimationFrame(() => {
-      if (document.activeElement === textareaRef.current) return;
-
-      const viewport = window.visualViewport;
-      const baseline = keyboardBaselineRef.current;
-      if (!viewport || baseline - viewport.height <= 80) {
-        setIsDocked(false);
-        return;
-      }
-
-      let timeoutId = 0;
-      const finishUndocking = () => {
-        viewport.removeEventListener('resize', handleViewportResize);
-        window.clearTimeout(timeoutId);
-        undockCleanupRef.current = null;
-        setIsDocked(false);
-      };
-      const handleViewportResize = () => {
-        if (baseline - viewport.height <= 40) finishUndocking();
-      };
-
-      viewport.addEventListener('resize', handleViewportResize);
-      timeoutId = window.setTimeout(finishUndocking, 700);
-      undockCleanupRef.current = () => {
-        viewport.removeEventListener('resize', handleViewportResize);
-        window.clearTimeout(timeoutId);
-      };
-    });
-  };
-
-  const preserveKeyboard = (event: React.PointerEvent<HTMLButtonElement>) => {
-    event.preventDefault();
   };
 
   return (
     <div
-      className="w-full shrink-0"
-      style={isDocked ? { height: `${dockedHeight}px` } : undefined}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className="mx-auto w-full max-w-[800px] shrink-0 px-4 pb-4 pt-2"
     >
       <div
-        ref={containerRef}
         className={cn(
-          'mx-auto w-full max-w-[800px] shrink-0 px-2 pt-1.5 transition-[padding] sm:px-4 sm:pb-4 sm:pt-2',
-          isDocked ? 'pb-0.5' : 'pb-[max(0.125rem,env(safe-area-inset-bottom))]',
-          isDocked && 'absolute inset-x-0 z-30 bg-background'
+          'flex flex-col items-stretch gap-1.5 rounded-[24px] border bg-card px-4 py-3 shadow-xl shadow-black/10 transition-all focus-within:border-foreground/25 focus-within:shadow-2xl dark:shadow-black/40',
+          isDragging ? 'border-primary ring-2 ring-primary/25' : 'border-foreground/15'
         )}
-        style={isDocked ? { bottom: 'var(--keyboard-inset, 0px)' } : undefined}
       >
-        <div className="flex flex-col items-stretch gap-1.5 rounded-[24px] border border-foreground/15 bg-card px-3 py-2 shadow-xl shadow-black/10 transition-all focus-within:border-foreground/25 focus-within:shadow-2xl dark:shadow-black/40 sm:px-4 sm:py-3">
-          {attachments.length > 0 && (
-            <div className="flex gap-2 overflow-x-auto pb-1" aria-label="已添加的文件">
-              {attachments.map((attachment) => (
-                <div
-                  key={attachment.id}
-                  className="relative flex h-14 min-w-0 max-w-48 shrink-0 items-center gap-2 rounded-xl border border-border/50 bg-muted/40 p-1.5 pr-8"
-                >
-                  {isImageAttachment(attachment.mediaType) ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={`data:${attachment.mediaType};base64,${attachment.data}`}
-                      alt=""
-                      className="size-11 shrink-0 rounded-lg object-cover"
-                    />
-                  ) : (
-                    <span className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-background/80 text-muted-foreground">
-                      <FileText className="size-5" />
-                    </span>
-                  )}
-                  <span className="min-w-0">
-                    <span className="block truncate text-xs font-medium">{attachment.name}</span>
-                    <span className="block text-[10px] text-muted-foreground">
-                      {formatAttachmentSize(attachment.size)}
-                    </span>
+        {attachments.length > 0 && (
+          <div className="flex gap-2 overflow-x-auto pb-1" aria-label="已添加的文件">
+            {attachments.map((attachment) => (
+              <div
+                key={attachment.id}
+                className="relative flex h-14 min-w-0 max-w-48 shrink-0 items-center gap-2 rounded-xl border border-border/50 bg-muted/40 p-1.5 pr-8"
+              >
+                {isImageAttachment(attachment.mediaType) ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={`data:${attachment.mediaType};base64,${attachment.data}`}
+                    alt=""
+                    className="size-11 shrink-0 rounded-lg object-cover"
+                  />
+                ) : (
+                  <span className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-background/80 text-muted-foreground">
+                    <FileText className="size-5" />
                   </span>
-                  <button
-                    type="button"
-                    className="absolute right-1.5 top-1.5 flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground"
-                    onClick={() => setAttachments((items) => items.filter((item) => item.id !== attachment.id))}
-                    aria-label={`移除 ${attachment.name}`}
-                  >
-                    <X className="size-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+                )}
+                <span className="min-w-0">
+                  <span className="block truncate text-xs font-medium">{attachment.name}</span>
+                  <span className="block text-[10px] text-muted-foreground">
+                    {formatAttachmentSize(attachment.size)}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="absolute right-1.5 top-1.5 flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground"
+                  onClick={() => setAttachments((items) => items.filter((item) => item.id !== attachment.id))}
+                  aria-label={`移除 ${attachment.name}`}
+                >
+                  <X className="size-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
 
-          <textarea
-            ref={textareaRef}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            onFocus={handleFocus}
-            onBlur={handleBlur}
-            placeholder="输入消息..."
-            rows={1}
-            enterKeyHint="send"
-            className="chat-input-textarea min-h-8 max-h-[160px] w-full resize-none overflow-y-auto border-0 bg-transparent p-0 py-1 text-[16px] leading-6 outline-none placeholder:text-muted-foreground/40 sm:text-[15px]"
-            aria-label="消息内容"
-          />
+        <textarea
+          ref={textareaRef}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
+          placeholder={isDragging ? '松开以添加附件...' : '输入消息，支持粘贴或拖拽附件...'}
+          rows={1}
+          className="chat-input-textarea min-h-8 max-h-[160px] w-full resize-none overflow-y-auto border-0 bg-transparent p-0 py-1 text-[15px] leading-6 outline-none placeholder:text-muted-foreground/40"
+          aria-label="消息内容"
+        />
 
-          <div className="flex w-full items-center justify-between">
-            <div>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept={ATTACHMENT_ACCEPT}
-                multiple
-                className="hidden"
-                onChange={handleFilesSelected}
-                disabled={isStreaming}
-              />
+        <div className="flex w-full items-center justify-between">
+          <div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={ATTACHMENT_ACCEPT}
+              multiple
+              className="hidden"
+              onChange={handleFilesSelected}
+              disabled={isStreaming}
+            />
+            <button
+              type="button"
+              className="flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground disabled:opacity-40"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isStreaming || attachments.length >= MAX_ATTACHMENT_COUNT}
+              aria-label="添加文件"
+              title="添加图片、PDF 或文本文件"
+            >
+              <Paperclip className="size-4.5" />
+            </button>
+          </div>
+
+          <div className="ml-auto flex min-w-0 items-center justify-end gap-1.5">
+            <ModelSelector />
+
+            {isStreaming ? (
               <button
                 type="button"
-                className="flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground disabled:opacity-40"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isStreaming || attachments.length >= MAX_ATTACHMENT_COUNT}
-                aria-label="添加文件"
-                title="添加图片、PDF 或文本文件"
+                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive transition-colors hover:bg-destructive/20"
+                onClick={() => stopStreaming()}
+                aria-label="停止生成"
               >
-                <Paperclip className="size-4.5" />
+                <Square className="size-3.5" />
               </button>
-            </div>
-
-            <div className="ml-auto flex min-w-0 items-center justify-end gap-1.5">
-              <ModelSelector />
-
-              {isStreaming ? (
-                <button
-                  className="flex size-8 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive transition-colors hover:bg-destructive/20"
-                  onPointerDown={preserveKeyboard}
-                  onClick={stopStreaming}
-                  aria-label="停止生成"
-                >
-                  <Square className="size-3.5" />
-                </button>
-              ) : (
-                <button
-                  className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-30"
-                  onPointerDown={preserveKeyboard}
-                  onClick={handleSend}
-                  disabled={!input.trim() && attachments.length === 0}
-                  aria-label="发送消息"
-                >
-                  <Send className="size-3.5" />
-                </button>
-              )}
-            </div>
+            ) : (
+              <button
+                type="button"
+                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-30"
+                onClick={() => void handleSend()}
+                disabled={!input.trim() && attachments.length === 0}
+                aria-label="发送消息"
+              >
+                <Send className="size-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </div>
